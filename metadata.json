@@ -1,0 +1,6 @@
+{
+  "name": "KasRTku — Kas RT & Arisan Warga",
+  "description": "Aplikasi handphone Kas RT dan arisan warga lengkap dengan pencatatan iuran, pengingat jadwal arisan, dan laporan keuangan transparan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

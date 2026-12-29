@@ -1,0 +1,408 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidOptionalDateStr(val) {
+      return val is string && (val == '' || (val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    function isValidPeriodStr(val) {
+      return val is string && val.size() == 7 && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidTimeStr(val) {
+      return val is string && val.size() == 5 && val.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'AhmadFarid115@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (No existing()/diff() inside helpers)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'rtName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'rtName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidString(data.displayName, 1, 80)
+        && isValidString(data.email, 3, 120)
+        && isValidString(data.rtName, 1, 60)
+        && data.role in ['treasurer', 'member']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHousehold(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'houseCode', 'isArisanMember', 'hasWonArisan', 'monthlyKas', 'monthlyArisan', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'houseCode', 'isArisanMember', 'hasWonArisan', 'monthlyKas', 'monthlyArisan', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidString(data.name, 2, 80)
+        && isValidString(data.houseCode, 2, 24)
+        && data.houseCode.matches('^[a-zA-Z0-9\\s\\-\\/\\.]+$')
+        && data.isArisanMember is bool
+        && data.hasWonArisan is bool
+        && data.monthlyKas is number && data.monthlyKas >= 0 && data.monthlyKas <= 100000000
+        && data.monthlyArisan is number && data.monthlyArisan >= 0 && data.monthlyArisan <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHouseholdContact(data) {
+      return data.keys().hasAll(['ownerId', 'phone', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'phone', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidString(data.phone, 0, 24)
+        && isValidString(data.notes, 0, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDueRecord(data) {
+      return data.keys().hasAll(['ownerId', 'householdId', 'householdName', 'houseCode', 'period', 'category', 'amount', 'status', 'method', 'paidAt', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'householdId', 'householdName', 'houseCode', 'period', 'category', 'amount', 'status', 'method', 'paidAt', 'note', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.householdId)
+        && isValidString(data.householdName, 2, 80)
+        && isValidString(data.houseCode, 2, 24)
+        && isValidPeriodStr(data.period)
+        && data.category in ['kas_pju', 'sosial', 'kas_rt', 'arisan']
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && data.status in ['lunas', 'belum']
+        && data.method in ['tunai', 'transfer', 'qris']
+        && isValidOptionalDateStr(data.paidAt)
+        && isValidString(data.note, 0, 180)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['ownerId', 'type', 'category', 'title', 'amount', 'date', 'method', 'note', 'reference', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'type', 'category', 'title', 'amount', 'date', 'method', 'note', 'reference', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.type in ['pemasukan', 'pengeluaran']
+        && data.category in ['iuran_pju', 'iuran_kas', 'iuran_arisan', 'dana_sosial', 'donasi', 'kebersihan', 'keamanan', 'acara_warga', 'pencairan_arisan', 'operasional', 'lainnya']
+        && isValidString(data.title, 2, 100)
+        && data.amount is number && data.amount > 0 && data.amount <= 500000000
+        && isValidDateStr(data.date)
+        && data.method in ['tunai', 'transfer', 'qris']
+        && isValidString(data.note, 0, 240)
+        && isValidString(data.reference, 0, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidArisanSchedule(data) {
+      return data.keys().hasAll(['ownerId', 'roundNumber', 'period', 'drawDate', 'time', 'hostHouseholdId', 'hostName', 'location', 'potAmount', 'winnerHouseholdId', 'winnerName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'roundNumber', 'period', 'drawDate', 'time', 'hostHouseholdId', 'hostName', 'location', 'potAmount', 'winnerHouseholdId', 'winnerName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 500
+        && isValidPeriodStr(data.period)
+        && isValidDateStr(data.drawDate)
+        && isValidTimeStr(data.time)
+        && isValidString(data.hostHouseholdId, 0, 128)
+        && isValidString(data.hostName, 2, 80)
+        && isValidString(data.location, 2, 120)
+        && data.potAmount is number && data.potAmount >= 0 && data.potAmount <= 500000000
+        && isValidString(data.winnerHouseholdId, 0, 128)
+        && isValidString(data.winnerName, 0, 80)
+        && data.status in ['terjadwal', 'selesai']
+        && isValidString(data.note, 0, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRtSettings(data) {
+      return data.keys().hasAll(['ownerId', 'rtName', 'rwName', 'treasurerName', 'monthlyKasAmount', 'monthlyArisanAmount', 'bankName', 'bankAccountMasked', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'rtName', 'rwName', 'treasurerName', 'monthlyKasAmount', 'monthlyArisanAmount', 'bankName', 'bankAccountMasked', 'seeded', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidString(data.rtName, 2, 60)
+        && isValidString(data.rwName, 1, 40)
+        && isValidString(data.treasurerName, 2, 80)
+        && data.monthlyKasAmount is number && data.monthlyKasAmount >= 0 && data.monthlyKasAmount <= 100000000
+        && data.monthlyArisanAmount is number && data.monthlyArisanAmount >= 0 && data.monthlyArisanAmount <= 100000000
+        && isValidString(data.bankName, 0, 40)
+        && isValidString(data.bankAccountMasked, 0, 40)
+        && data.seeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Trusted Admins Collection (Read-only for self/admin, no client writes)
+    // -------------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Users (PII-isolated: owner or admin only)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().role == 'member'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().uid == existing().uid
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'rtName', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Households (Non-PII roster; private contact subcollection isolates PII)
+    // -------------------------------------------------------------------------
+    match /households/{householdId} {
+      allow get: if isValidId(householdId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(householdId)
+        && isValidHousehold(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(householdId)
+        && isValidHousehold(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'houseCode', 'isArisanMember', 'monthlyKas', 'monthlyArisan', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['hasWonArisan', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(householdId) && (isOwner(existing().ownerId) || isAdmin());
+
+      // Master Gate on PII Subcollection
+      match /private/{contactDocId} {
+        allow get: if isValidId(householdId)
+          && isValidId(contactDocId)
+          && contactDocId == 'contact'
+          && (isOwner(existing().ownerId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(householdId)
+          && isValidId(contactDocId)
+          && contactDocId == 'contact'
+          && isValidHouseholdContact(incoming())
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/households/$(householdId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidId(householdId)
+          && isValidId(contactDocId)
+          && contactDocId == 'contact'
+          && isValidHouseholdContact(incoming())
+          && (
+            isAdmin() ||
+            (
+              isOwner(existing().ownerId)
+              && incoming().ownerId == existing().ownerId
+              && incoming().createdAt == existing().createdAt
+              && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'notes', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(householdId)
+          && isValidId(contactDocId)
+          && contactDocId == 'contact'
+          && (isOwner(existing().ownerId) || isAdmin());
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Dues (Monthly Kas RT, Arisan, and Sosial payments)
+    // -------------------------------------------------------------------------
+    match /dues/{dueId} {
+      allow get: if isValidId(dueId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(dueId)
+        && isValidDueRecord(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/households/$(incoming().householdId))
+        && get(/databases/$(database)/documents/households/$(incoming().householdId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(dueId)
+        && isValidDueRecord(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().householdId == existing().householdId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'method', 'paidAt', 'note', 'amount', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(dueId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // Transactions (Transparent General Cash Ledger)
+    // -------------------------------------------------------------------------
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(txId)
+        && isValidTransaction(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(txId)
+        && isValidTransaction(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amount', 'date', 'category', 'method', 'note', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(txId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // Arisan Schedules (Terminal State Locking on status == 'selesai')
+    // -------------------------------------------------------------------------
+    match /arisanSchedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(scheduleId)
+        && isValidArisanSchedule(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'terjadwal'
+        && incoming().winnerHouseholdId == ''
+        && incoming().winnerName == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(scheduleId)
+        && isValidArisanSchedule(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && existing().status != 'selesai'
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              // Action: Edit schedule details before draw
+              (incoming().status == 'terjadwal' && incoming().diff(existing()).affectedKeys().hasOnly(['drawDate', 'time', 'hostHouseholdId', 'hostName', 'location', 'potAmount', 'note', 'updatedAt'])) ||
+              // Action: Record arisan winner (terminal transition)
+              (incoming().status == 'selesai' && incoming().winnerName.size() >= 2 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerHouseholdId', 'winnerName', 'note', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(scheduleId)
+        && (isAdmin() || (isOwner(existing().ownerId) && existing().status != 'selesai'));
+    }
+
+    // -------------------------------------------------------------------------
+    // RT Settings (settingId must match ownerId)
+    // -------------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isOwner(settingId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(settingId)
+        && settingId == request.auth.uid
+        && isValidRtSettings(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(settingId)
+        && isValidRtSettings(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(settingId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['rtName', 'rwName', 'treasurerName', 'monthlyKasAmount', 'monthlyArisanAmount', 'bankName', 'bankAccountMasked', 'seeded', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+  }
+}
